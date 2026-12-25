@@ -196,7 +196,7 @@ In a separate terminal:
 ```bash
 cd backend
 source venv/bin/activate
-uvicorn --app-dir src server:app --reload --host 0.0.0.0 --port 8000
+uvicorn --app-dir src server:app --reload --host 127.0.0.1 --port 8000
 ```
 
 ### 3. Run the Alerter
@@ -317,6 +317,7 @@ Default behavior:
 - backend path comes from the checked-out repository location
 - python path defaults to `backend/venv/bin/python`
 - database path defaults to `backend/data.db`
+- web server binds to `127.0.0.1:8000` by default (pass `--web-host 0.0.0.0` only if direct LAN access without a reverse proxy is required)
 
 To customize users, paths, or intervals during install:
 

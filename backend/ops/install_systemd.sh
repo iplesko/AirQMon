@@ -15,7 +15,7 @@ SYSTEMD_DIR="/etc/systemd/system"
 PYTHON_PATH="$BACKEND_DIR/venv/bin/python"
 DB_PATH="$BACKEND_DIR/data.db"
 APP_ENV_FILE="$BACKEND_DIR/.env"
-WEB_HOST="0.0.0.0"
+WEB_HOST="127.0.0.1"
 WEB_PORT="8000"
 POLL_INTERVAL="5"
 DISPLAY_BRIGHTNESS_GPIO="18"
@@ -33,7 +33,7 @@ Options:
   --python PATH                  Python interpreter path
   --db PATH                      SQLite database path
   --app-env-file PATH            Application env file used by web and alerter
-  --web-host HOST                Uvicorn host (default: 0.0.0.0)
+  --web-host HOST                Uvicorn host (default: 127.0.0.1)
   --web-port PORT                Uvicorn port (default: 8000)
   --poll-interval SECONDS        Shared collector, alerter, and display interval
   --display-brightness-gpio PIN  GPIO used for display brightness cleanup
