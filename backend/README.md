@@ -61,6 +61,7 @@ Static serving and security headers:
 - If it does not exist, API routes still work, but no frontend static files are served.
 - Interactive OpenAPI docs (`/docs`, `/redoc`, `/openapi.json`) are disabled by default; set `AIRQMON_ENABLE_DOCS=1` to enable them for local development.
 - Responses include defensive HTTP headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`).
+- Optional origin-side Cloudflare Access JWT verification: set both `AIRQMON_CF_ACCESS_TEAM_DOMAIN` (e.g. `https://<team>.cloudflareaccess.com`) and `AIRQMON_CF_ACCESS_AUD` in `backend/.env` to require a valid `Cf-Access-Jwt-Assertion` RS256 token on every request.
 
 ### Alert Worker (`src/alerter.py`)
 

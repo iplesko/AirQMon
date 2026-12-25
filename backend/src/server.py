@@ -1,5 +1,6 @@
 from dataclasses import asdict
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from pydantic import BaseModel
@@ -12,6 +13,8 @@ import threading
 import time
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
+
+from cf_access import CloudflareAccessError, CloudflareAccessVerifier, build_verifier_from_env
 
 from db import (
     count_push_subscriptions,
@@ -185,8 +188,10 @@ def create_app(
     conn=None,
     frontend_dist_dir: Optional[Path] = FRONTEND_DIST_DIR,
     enable_docs: Optional[bool] = None,
+    cf_access_verifier: Optional[CloudflareAccessVerifier] = None,
 ) -> FastAPI:
     docs_enabled = _env_flag('AIRQMON_ENABLE_DOCS', False) if enable_docs is None else enable_docs
+    verifier = cf_access_verifier if cf_access_verifier is not None else build_verifier_from_env()
     app = FastAPI(
         docs_url='/docs' if docs_enabled else None,
         redoc_url='/redoc' if docs_enabled else None,
@@ -201,8 +206,24 @@ def create_app(
 
     @app.middleware('http')
     async def set_response_headers(request: Request, call_next):
-        response = await call_next(request)
         path = request.url.path
+
+        if verifier is not None:
+            token = (
+                request.headers.get('Cf-Access-Jwt-Assertion')
+                or request.cookies.get('CF_Authorization')
+                or ''
+            )
+            try:
+                if not token:
+                    raise CloudflareAccessError('missing Cloudflare Access JWT')
+                verifier.verify_token(token)
+            except CloudflareAccessError:
+                response = JSONResponse(status_code=401, content={'detail': 'Unauthorized'})
+            else:
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
 
         response.headers.setdefault('X-Content-Type-Options', 'nosniff')
         response.headers.setdefault('X-Frame-Options', 'DENY')
