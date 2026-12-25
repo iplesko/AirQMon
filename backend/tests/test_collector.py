@@ -4,7 +4,7 @@ import collector
 from db import latest, range_query
 
 
-def test_collect_once_inserts_measurement_and_keeps_recent_prune_time(conn, capsys) -> None:
+def test_collect_once_inserts_measurement_quietly_by_default(conn, capsys) -> None:
     last_prune, collected = collector.collect_once(
         conn,
         last_prune=5_000,
@@ -20,7 +20,28 @@ def test_collect_once_inserts_measurement_and_keeps_recent_prune_time(conn, caps
     assert row is not None
     assert row["ts"] == 5_000
     assert row["co2"] == 800.0
+    assert captured.out == ""
+
+
+def test_collect_once_logs_reading_when_verbose(conn, capsys) -> None:
+    last_prune, collected = collector.collect_once(
+        conn,
+        last_prune=5_000,
+        ts=5_000,
+        read_sensor=lambda: (800.0, 22.5, 45.0),
+        verbose=True,
+    )
+
+    captured = capsys.readouterr()
+
+    assert collected is True
+    assert last_prune == 5_000
     assert "co2=800.0ppm" in captured.out
+
+
+def test_parse_args_verbose_defaults_false_and_accepts_flag() -> None:
+    assert collector.parse_args([]).verbose is False
+    assert collector.parse_args(["--verbose"]).verbose is True
 
 
 def test_collect_once_prunes_when_interval_has_elapsed(conn, monkeypatch, capsys) -> None:

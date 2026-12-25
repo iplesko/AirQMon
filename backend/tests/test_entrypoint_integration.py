@@ -23,17 +23,18 @@ def test_collector_main_runs_one_iteration_and_writes_measurement(
     monkeypatch.setattr(
         collector,
         "parse_args",
-        lambda: Namespace(db=str(db_path), interval=0.5),
+        lambda: Namespace(db=str(db_path), interval=0.5, verbose=False),
     )
     monkeypatch.setattr(collector.signal, "signal", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(collector, "running", True)
 
-    def single_iteration(conn, last_prune):
+    def single_iteration(conn, last_prune, *, verbose=False):
         result = original_collect_once(
             conn,
             last_prune=123_456,
             ts=123_456,
             read_sensor=lambda: (850.0, 22.1, 44.2),
+            verbose=verbose,
         )
         collector.running = False
         return result

@@ -19,14 +19,22 @@ def handle_sig(signum, frame):
     running = False
 
 
-def parse_args():
+def parse_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser()
     parser.add_argument('--db', default=str(DEFAULT_DB_PATH))
     parser.add_argument('--interval', type=float, default=10.0, help='seconds between measurements')
-    return parser.parse_args()
+    parser.add_argument('--verbose', action='store_true', help='log each collected reading to stdout')
+    return parser.parse_args(argv)
 
 
-def collect_once(conn, last_prune: int, *, ts: int | None = None, read_sensor=read) -> tuple[int, bool]:
+def collect_once(
+    conn,
+    last_prune: int,
+    *,
+    ts: int | None = None,
+    read_sensor=read,
+    verbose: bool = False,
+) -> tuple[int, bool]:
     if ts is None:
         ts = int(time.time())
 
@@ -44,7 +52,8 @@ def collect_once(conn, last_prune: int, *, ts: int | None = None, read_sensor=re
             print(f'Pruned {deleted} rows older than 7 days')
         last_prune = ts
 
-    print(f'{datetime.fromtimestamp(ts).isoformat()}  co2={co2}ppm  temp={temp}C  hum={hum}%')
+    if verbose:
+        print(f'{datetime.fromtimestamp(ts).isoformat()}  co2={co2}ppm  temp={temp}C  hum={hum}%')
     return last_prune, True
 
 
@@ -58,10 +67,11 @@ def main():
     signal.signal(signal.SIGINT, handle_sig)
     signal.signal(signal.SIGTERM, handle_sig)
 
+    verbose = getattr(args, 'verbose', False)
     print('Starting collector, writing to', args.db)
     try:
         while running:
-            last_prune, collected = collect_once(conn, last_prune)
+            last_prune, collected = collect_once(conn, last_prune, verbose=verbose)
             if not collected:
                 time.sleep(args.interval)
                 continue

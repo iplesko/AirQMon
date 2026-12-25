@@ -38,6 +38,7 @@ CLI options:
 
 - `--db`: SQLite file path (default: `backend/data.db`)
 - `--interval`: collection interval in seconds (default: `10.0`)
+- `--verbose`: print every sensor reading to stdout (disabled by default to avoid flooding `journald`)
 
 ### API Server (`src/server.py`)
 
