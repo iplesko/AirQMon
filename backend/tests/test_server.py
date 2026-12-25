@@ -17,14 +17,6 @@ def make_client(conn, frontend_dir: Path | None = None) -> TestClient:
     return TestClient(app)
 
 
-def test_sieve_evenly_preserves_first_and_last_rows() -> None:
-    rows = [{"id": idx} for idx in range(5)]
-
-    result = server.sieve_evenly(rows, 3)
-
-    assert result == [{"id": 0}, {"id": 2}, {"id": 4}]
-
-
 def test_api_latest_returns_404_without_measurements(conn) -> None:
     with make_client(conn) as client:
         response = client.get("/api/latest")

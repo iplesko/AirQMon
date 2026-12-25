@@ -18,7 +18,7 @@ def test_first_existing_path_returns_first_match(monkeypatch) -> None:
     assert input_service._first_existing_path(("/missing",)) is None
 
 
-def test_resolve_shutdown_command_prefers_poweroff_binary(monkeypatch) -> None:
+def test_resolve_shutdown_command_falls_back_to_poweroff_when_systemctl_missing(monkeypatch) -> None:
     monkeypatch.setattr(
         input_service,
         "_first_existing_path",

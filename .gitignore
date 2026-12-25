@@ -9,6 +9,8 @@ backend/pytest-cache-files-*/
 backend/tests/.tmp/
 backend/tests/_tmp/
 backend/data.db
+backend/data.db-wal
+backend/data.db-shm
 backend/preview_out/
 backend/alerter.env
 backend/.env

@@ -50,9 +50,7 @@ DEFAULT_MAX_PUSH_SUBSCRIPTIONS = 20
 DEFAULT_PUSH_ALLOWED_HOSTS = (
     'fcm.googleapis.com',
     'android.googleapis.com',
-    'updates.push.services.mozilla.com',
     'push.services.mozilla.com',
-    'web.push.apple.com',
     'push.apple.com',
     'notify.windows.com',
 )
@@ -160,20 +158,6 @@ def validate_push_endpoint(endpoint: str, allowed_hosts: Optional[tuple[str, ...
 
     if not parsed.path or parsed.path == '/':
         raise HTTPException(status_code=400, detail='endpoint must include a path')
-
-
-def sieve_evenly(rows, target_points: int):
-    count = len(rows)
-    if target_points >= count:
-        return rows
-    if target_points == 1:
-        return [rows[-1]]
-
-    # Pick evenly distributed points and always include first and last.
-    last_index = count - 1
-    step_count = target_points - 1
-    indices = [i * last_index // step_count for i in range(target_points)]
-    return [rows[i] for i in indices]
 
 
 def _env_flag(name: str, default: bool = False) -> bool:

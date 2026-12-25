@@ -61,7 +61,7 @@ Static serving and security headers:
 - If it does not exist, API routes still work, but no frontend static files are served.
 - Interactive OpenAPI docs (`/docs`, `/redoc`, `/openapi.json`) are disabled by default; set `AIRQMON_ENABLE_DOCS=1` to enable them for local development.
 - Responses include defensive HTTP headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`).
-- Optional origin-side Cloudflare Access JWT verification: set both `AIRQMON_CF_ACCESS_TEAM_DOMAIN` (e.g. `https://<team>.cloudflareaccess.com`) and `AIRQMON_CF_ACCESS_AUD` in `backend/.env` to require a valid `Cf-Access-Jwt-Assertion` RS256 token on every request.
+- Optional origin-side Cloudflare Access JWT verification: set both `AIRQMON_CF_ACCESS_TEAM_DOMAIN` (e.g. `https://<team>.cloudflareaccess.com`) and `AIRQMON_CF_ACCESS_AUD` in `backend/.env` to require a valid RS256 token (`Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie) on every request.
 
 ### Alert Worker (`src/alerter.py`)
 
@@ -231,11 +231,12 @@ python src/display.py --db ./data.db --interval 5
 
 ### 5. Run the Local Input Service
 
-In another terminal on the Raspberry Pi:
+In another terminal on the Raspberry Pi (as a user in the `gpio` group; shutdown requires the scoped polkit rule or root privileges):
 
 ```bash
 cd backend
-sudo ./venv/bin/python src/input.py
+source venv/bin/activate
+python src/input.py
 ```
 
 ### 6. Preview the Display Locally
@@ -286,7 +287,7 @@ cp backend/.env.sample backend/.env
 # edit backend/.env and set real VAPID values
 ```
 
-The web and alerter processes still load their VAPID settings from `backend/.env`.
+The web and alerter processes load their VAPID settings (and optional security/push overrides) from `backend/.env`.
 
 ## Testing
 
@@ -310,6 +311,7 @@ This installer:
 
 - copies `airqmon-launch.sh` to `/usr/local/bin/airqmon-launch`
 - installs all unit files plus `airqmon.target`
+- installs the scoped polkit poweroff rule at `/etc/polkit-1/rules.d/50-airqmon-poweroff.rules` (when running `airqmon-input` as non-root)
 - writes shared runtime settings to `/etc/airqmon/airqmon.env`
 - enables `airqmon.target`, which starts all five services together
 
