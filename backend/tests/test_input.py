@@ -35,7 +35,7 @@ def test_resolve_shutdown_command_falls_back_to_systemctl(monkeypatch) -> None:
         lambda paths: "/bin/systemctl" if paths == input_service.SYSTEMCTL_CANDIDATE_PATHS else None,
     )
 
-    assert input_service.resolve_shutdown_command() == ("/bin/systemctl", "poweroff")
+    assert input_service.resolve_shutdown_command() == ("/bin/systemctl", "poweroff", "--no-ask-password")
 
 
 def test_resolve_shutdown_command_prefers_systemctl_when_non_root(monkeypatch) -> None:
@@ -48,7 +48,7 @@ def test_resolve_shutdown_command_prefers_systemctl_when_non_root(monkeypatch) -
         else "/usr/sbin/poweroff",
     )
 
-    assert input_service.resolve_shutdown_command() == ("/usr/bin/systemctl", "poweroff")
+    assert input_service.resolve_shutdown_command() == ("/usr/bin/systemctl", "poweroff", "--no-ask-password")
 
 
 def test_resolve_shutdown_command_prefers_poweroff_when_root(monkeypatch) -> None:
@@ -74,10 +74,10 @@ def test_request_system_shutdown_returns_false_without_command(capsys) -> None:
 
 
 def test_request_system_shutdown_returns_true_on_success(monkeypatch, capsys) -> None:
-    calls: list[tuple[tuple[str, ...], bool, bool, bool]] = []
+    calls: list[tuple[tuple[str, ...], bool, bool, bool, float]] = []
 
-    def fake_run(command, check, capture_output, text):
-        calls.append((command, check, capture_output, text))
+    def fake_run(command, check, capture_output, text, timeout):
+        calls.append((command, check, capture_output, text, timeout))
 
     monkeypatch.setattr(input_service.subprocess, "run", fake_run)
 
@@ -86,8 +86,22 @@ def test_request_system_shutdown_returns_true_on_success(monkeypatch, capsys) ->
     captured = capsys.readouterr()
 
     assert result is True
-    assert calls == [(( "/usr/sbin/poweroff",), True, True, True)]
+    assert calls == [(("/usr/sbin/poweroff",), True, True, True, input_service.SHUTDOWN_COMMAND_TIMEOUT_SECONDS)]
     assert "requesting system shutdown" in captured.err
+
+
+def test_request_system_shutdown_reports_timeout(monkeypatch, capsys) -> None:
+    def fake_run(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(("/usr/bin/systemctl", "poweroff", "--no-ask-password"), 15.0)
+
+    monkeypatch.setattr(input_service.subprocess, "run", fake_run)
+
+    result = input_service.request_system_shutdown(("/usr/bin/systemctl", "poweroff", "--no-ask-password"))
+
+    captured = capsys.readouterr()
+
+    assert result is False
+    assert "timed out" in captured.err
 
 
 def test_request_system_shutdown_reports_missing_binary(monkeypatch, capsys) -> None:

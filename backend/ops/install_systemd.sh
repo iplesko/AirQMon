@@ -165,6 +165,10 @@ validate_inputs() {
     [[ "$APP_USER" =~ ^[a-zA-Z0-9._-]+$ ]] || fail "Invalid --app-user value: $APP_USER"
     [[ "$INPUT_USER" =~ ^[a-zA-Z0-9._-]+$ ]] || fail "Invalid --input-user value: $INPUT_USER"
 
+    if [[ "$INPUT_USER" != "root" && "$INPUT_USER" != "$APP_USER" ]]; then
+        log "Warning: --input-user ($INPUT_USER) differs from --app-user ($APP_USER); non-root layout toggling requires both services to run as the same user."
+    fi
+
     command -v systemctl >/dev/null 2>&1 || fail "systemctl was not found. This installer is intended for systemd-based Linux systems."
     [[ -d "$BACKEND_DIR/src" ]] || fail "Missing source directory at $BACKEND_DIR/src"
     [[ -f "$OPS_DIR/airqmon-launch.sh" ]] || fail "Missing launcher script at $OPS_DIR/airqmon-launch.sh"
@@ -197,6 +201,9 @@ write_config() {
 
     if [[ -f "$CONFIG_PATH" && "$FORCE_CONFIG" != "1" ]]; then
         log "Keeping existing AirQMon service config at $CONFIG_PATH"
+        if grep -Eq '^[[:space:]]*AIRQMON_WEB_HOST=0\.0\.0\.0([[:space:]]|$)' "$CONFIG_PATH"; then
+            log "Warning: $CONFIG_PATH still sets AIRQMON_WEB_HOST=0.0.0.0. Change it to 127.0.0.1 (or rerun with --force-config) unless direct LAN access without a reverse proxy is intended."
+        fi
         return
     fi
 
@@ -253,11 +260,22 @@ install_polkit_rule() {
         return
     fi
 
+    if [[ "$POLKIT_RULES_DIR" == "/etc/polkit-1/rules.d" ]] && \
+       ! command -v polkitd >/dev/null 2>&1 && \
+       [[ ! -x /usr/lib/polkit-1/polkitd && ! -x /usr/libexec/polkitd ]]; then
+        log "Warning: polkitd was not detected; non-root button shutdown requires polkitd to be installed."
+    fi
+
     local escaped_user
     escaped_user="$(escape_sed_replacement "$INPUT_USER")"
-    install -d -m 755 "$POLKIT_RULES_DIR"
-    sed "s/__AIRQMON_INPUT_USER__/${escaped_user}/g" "$POLKIT_RULES_SOURCE" >"$target_rule"
-    chmod 644 "$target_rule"
+    if [[ ! -d "$POLKIT_RULES_DIR" ]]; then
+        install -d -m 755 "$POLKIT_RULES_DIR"
+    fi
+    UNIT_TMP_DIR="$(mktemp -d)"
+    sed "s/__AIRQMON_INPUT_USER__/${escaped_user}/g" "$POLKIT_RULES_SOURCE" >"$UNIT_TMP_DIR/50-airqmon-poweroff.rules"
+    install -m 644 "$UNIT_TMP_DIR/50-airqmon-poweroff.rules" "$target_rule"
+    rm -rf -- "$UNIT_TMP_DIR"
+    UNIT_TMP_DIR=""
     log "Installed scoped polkit poweroff rule for $INPUT_USER at $target_rule"
 }
 
@@ -306,4 +324,6 @@ main() {
     print_notes
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

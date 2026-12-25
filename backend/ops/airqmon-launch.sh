@@ -60,7 +60,7 @@ run_python_module() {
     shift
     cd "$AIRQMON_BACKEND_DIR"
     configure_pythonpath
-    exec "$AIRQMON_PYTHON" -m "$module_name" "$@"
+    exec "$AIRQMON_PYTHON" -u -m "$module_name" "$@"
 }
 
 run_web() {

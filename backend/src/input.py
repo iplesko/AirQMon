@@ -16,6 +16,7 @@ BUTTON_BOUNCE_MS = 250
 BUTTON_SHUTDOWN_HOLD_SECONDS = 5.0
 BUTTON_IDLE_POLL_SECONDS = 1.0
 BUTTON_HOLD_POLL_SECONDS = 0.1
+SHUTDOWN_COMMAND_TIMEOUT_SECONDS = 15.0
 POWEROFF_CANDIDATE_PATHS = ("/usr/sbin/poweroff", "/sbin/poweroff")
 SYSTEMCTL_CANDIDATE_PATHS = ("/usr/bin/systemctl", "/bin/systemctl")
 
@@ -48,7 +49,7 @@ def resolve_shutdown_command() -> Optional[tuple[str, ...]]:
     if is_non_root:
         systemctl_binary = _first_existing_path(SYSTEMCTL_CANDIDATE_PATHS)
         if systemctl_binary is not None:
-            return (systemctl_binary, "poweroff")
+            return (systemctl_binary, "poweroff", "--no-ask-password")
 
     poweroff_binary = _first_existing_path(POWEROFF_CANDIDATE_PATHS)
     if poweroff_binary is not None:
@@ -56,7 +57,7 @@ def resolve_shutdown_command() -> Optional[tuple[str, ...]]:
 
     systemctl_binary = _first_existing_path(SYSTEMCTL_CANDIDATE_PATHS)
     if systemctl_binary is not None:
-        return (systemctl_binary, "poweroff")
+        return (systemctl_binary, "poweroff", "--no-ask-password")
     return None
 
 
@@ -75,9 +76,16 @@ def request_system_shutdown(shutdown_command: Optional[tuple[str, ...]]) -> bool
             check=True,
             capture_output=True,
             text=True,
+            timeout=SHUTDOWN_COMMAND_TIMEOUT_SECONDS,
         )
     except FileNotFoundError as exc:
         print(f"System shutdown request failed: {exc}", file=sys.stderr)
+        return False
+    except subprocess.TimeoutExpired as exc:
+        print(
+            f"System shutdown request timed out after {SHUTDOWN_COMMAND_TIMEOUT_SECONDS:.0f}s: {exc}",
+            file=sys.stderr,
+        )
         return False
     except subprocess.CalledProcessError as exc:
         error_output = (exc.stderr or exc.stdout or str(exc)).strip()
