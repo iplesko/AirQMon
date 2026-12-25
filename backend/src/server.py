@@ -4,11 +4,11 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 from typing import Optional
-from urllib.parse import urlparse
 import base64
-import ipaddress
 import os
+import sys
 import threading
 import time
 
@@ -27,6 +27,16 @@ from db import (
     upsert_push_subscription,
 )
 from paths import DEFAULT_DB_PATH, FRONTEND_DIST_DIR
+from push_validation import (
+    DEFAULT_MAX_PUSH_SUBSCRIPTIONS,
+    DEFAULT_PUSH_ALLOWED_HOSTS,
+    MAX_PUSH_ENDPOINT_LEN,
+    MAX_PUSH_KEY_LEN,
+    get_allowed_push_hosts,
+    get_max_push_subscriptions,
+    validate_push_endpoint_url,
+    validate_push_key,
+)
 from runtime_config import RuntimeConfig, persist_runtime_config, read_runtime_config, validate_runtime_config
 
 DEFAULT_POINTS = 500
@@ -43,16 +53,6 @@ CONTENT_SECURITY_POLICY = (
     "frame-ancestors 'none'; "
     "base-uri 'self'; "
     "form-action 'self'"
-)
-MAX_PUSH_ENDPOINT_LEN = 2048
-MAX_PUSH_KEY_LEN = 512
-DEFAULT_MAX_PUSH_SUBSCRIPTIONS = 20
-DEFAULT_PUSH_ALLOWED_HOSTS = (
-    'fcm.googleapis.com',
-    'android.googleapis.com',
-    'push.services.mozilla.com',
-    'push.apple.com',
-    'notify.windows.com',
 )
 
 DB_PATH = os.getenv('AIRQMON_DB_PATH', str(DEFAULT_DB_PATH))
@@ -98,66 +98,11 @@ def get_vapid_public_key() -> str:
     return base64.urlsafe_b64encode(public_bytes).rstrip(b'=').decode('ascii')
 
 
-def get_allowed_push_hosts() -> tuple[str, ...]:
-    raw = os.getenv('AIRQMON_PUSH_ALLOWED_HOSTS', '').strip()
-    if not raw:
-        return DEFAULT_PUSH_ALLOWED_HOSTS
-    hosts = tuple(
-        host.strip().lstrip('.').rstrip('.').lower()
-        for host in raw.split(',')
-        if host.strip().lstrip('.').rstrip('.')
-    )
-    return hosts or DEFAULT_PUSH_ALLOWED_HOSTS
-
-
-def get_max_push_subscriptions() -> int:
-    raw = os.getenv('AIRQMON_MAX_PUSH_SUBSCRIPTIONS', '').strip()
-    if not raw:
-        return DEFAULT_MAX_PUSH_SUBSCRIPTIONS
-    try:
-        value = int(raw)
-    except ValueError:
-        return DEFAULT_MAX_PUSH_SUBSCRIPTIONS
-    return max(1, value)
-
-
-def _is_ip_literal(hostname: str) -> bool:
-    try:
-        ipaddress.ip_address(hostname)
-        return True
-    except ValueError:
-        return False
-
-
 def validate_push_endpoint(endpoint: str, allowed_hosts: Optional[tuple[str, ...]] = None) -> None:
-    if len(endpoint) > MAX_PUSH_ENDPOINT_LEN:
-        raise HTTPException(status_code=400, detail='endpoint is too long')
-    if any(ch.isspace() or ord(ch) < 32 for ch in endpoint):
-        raise HTTPException(status_code=400, detail='endpoint contains invalid characters')
-
-    parsed = urlparse(endpoint)
-    if parsed.scheme != 'https':
-        raise HTTPException(status_code=400, detail='endpoint must use https')
-    if parsed.username is not None or parsed.password is not None:
-        raise HTTPException(status_code=400, detail='endpoint must not include credentials')
-
     try:
-        port = parsed.port
-    except ValueError:
-        raise HTTPException(status_code=400, detail='endpoint has an invalid port')
-    if port not in (None, 443):
-        raise HTTPException(status_code=400, detail='endpoint must use the default https port')
-
-    hostname = (parsed.hostname or '').rstrip('.').lower()
-    if not hostname or _is_ip_literal(hostname):
-        raise HTTPException(status_code=400, detail='endpoint host is not an allowed push service')
-
-    permitted = get_allowed_push_hosts() if allowed_hosts is None else allowed_hosts
-    if not any(hostname == allowed or hostname.endswith(f'.{allowed}') for allowed in permitted):
-        raise HTTPException(status_code=400, detail='endpoint host is not an allowed push service')
-
-    if not parsed.path or parsed.path == '/':
-        raise HTTPException(status_code=400, detail='endpoint must include a path')
+        validate_push_endpoint_url(endpoint, allowed_hosts=allowed_hosts)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -188,11 +133,9 @@ def create_app(
     app.state.db_conn = db_conn
     app.state.db_lock = db_lock
 
-    @app.middleware('http')
-    async def set_response_headers(request: Request, call_next):
-        path = request.url.path
-
-        if verifier is not None:
+    if verifier is not None:
+        @app.middleware('http')
+        async def enforce_cloudflare_access(request: Request, call_next):
             token = (
                 request.headers.get('Cf-Access-Jwt-Assertion')
                 or request.cookies.get('CF_Authorization')
@@ -201,13 +144,19 @@ def create_app(
             try:
                 if not token:
                     raise CloudflareAccessError('missing Cloudflare Access JWT')
-                verifier.verify_token(token)
-            except CloudflareAccessError:
-                response = JSONResponse(status_code=401, content={'detail': 'Unauthorized'})
-            else:
-                response = await call_next(request)
-        else:
-            response = await call_next(request)
+                await run_in_threadpool(verifier.verify_token, token)
+            except CloudflareAccessError as exc:
+                print(
+                    f'Cloudflare Access verification failed ({request.method} {request.url.path}): {exc}',
+                    file=sys.stderr,
+                )
+                return JSONResponse(status_code=401, content={'detail': 'Unauthorized'})
+            return await call_next(request)
+
+    @app.middleware('http')
+    async def set_response_headers(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
 
         response.headers.setdefault('X-Content-Type-Options', 'nosniff')
         response.headers.setdefault('X-Frame-Options', 'DENY')
@@ -297,10 +246,13 @@ def create_app(
 
         if not endpoint or not p256dh or not auth:
             raise HTTPException(status_code=400, detail='endpoint and keys must not be empty')
-        if len(p256dh) > MAX_PUSH_KEY_LEN or len(auth) > MAX_PUSH_KEY_LEN:
-            raise HTTPException(status_code=400, detail='push subscription keys are too long')
 
         validate_push_endpoint(endpoint)
+        try:
+            validate_push_key(p256dh)
+            validate_push_key(auth)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         max_subscriptions = get_max_push_subscriptions()
         with db_lock:

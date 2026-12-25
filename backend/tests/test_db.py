@@ -10,8 +10,10 @@ def test_init_db_creates_expected_tables(conn) -> None:
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
+    journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
 
     assert {"measurements", "kv_state", "push_subscriptions"} <= tables
+    assert journal_mode.lower() == "wal"
 
 
 def test_insert_and_latest_return_most_recent_measurement(conn) -> None:
@@ -46,9 +48,13 @@ def test_sampled_range_query_downsamples_evenly_and_handles_edge_cases(conn) -> 
     for ts in (100, 200, 300, 400, 500):
         db.insert_measurement(conn, ts, float(ts), 21.0, 40.0)
 
+    assert db.sampled_range_query(conn, 100, 500, 0) == []
     assert [r["ts"] for r in db.sampled_range_query(conn, 100, 500, 1)] == [500]
+    assert [r["ts"] for r in db.sampled_range_query(conn, 100, 500, 2)] == [100, 500]
     assert [r["ts"] for r in db.sampled_range_query(conn, 100, 500, 3)] == [100, 300, 500]
+    assert [r["ts"] for r in db.sampled_range_query(conn, 100, 500, 5)] == [100, 200, 300, 400, 500]
     assert [r["ts"] for r in db.sampled_range_query(conn, 100, 500, 10)] == [100, 200, 300, 400, 500]
+    assert conn.in_transaction is False
 
 
 def test_query_after_id_respects_last_id_and_limit(conn) -> None:

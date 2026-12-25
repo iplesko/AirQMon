@@ -217,6 +217,10 @@ def test_api_push_subscribe_blocks_ssrf_and_untrusted_endpoints(conn) -> None:
         "https://example.com/push",
         "https://fcm.googleapis.com.attacker.test/fcm/send/1",
         "https://evilfcm.googleapis.com/fcm/send/1",
+        "https://attacker.com\\.fcm.googleapis.com/fcm/send/1",
+        "https://.fcm.googleapis.com/fcm/send/1",
+        "https://..fcm.googleapis.com/fcm/send/1",
+        "https://fcm.googleapis.com/fcm/send/bad\x7fchar",
         "https://127.0.0.1/admin",
         "https://192.168.100.1/router",
         "https://[::1]/admin",
@@ -251,12 +255,38 @@ def test_api_push_subscribe_blocks_ssrf_and_untrusted_endpoints(conn) -> None:
         )
         assert oversized_key.status_code == 400
 
+        for bad_key in ("not!valid", "a", "===", "abc=="):
+            bad_key_resp = client.post(
+                "/api/push/subscribe",
+                json={
+                    "endpoint": allowed_endpoints[0],
+                    "keys": {"p256dh": bad_key, "auth": "def"},
+                },
+            )
+            assert bad_key_resp.status_code == 400, f"Expected 400 for key {bad_key!r}"
+
         for good in allowed_endpoints:
             resp = client.post(
                 "/api/push/subscribe",
                 json={"endpoint": good, "keys": {"p256dh": "abc", "auth": "def"}},
             )
             assert resp.status_code == 200, f"Expected 200 for {good}, got {resp.text}"
+
+
+def test_api_push_subscribe_respects_custom_allowed_hosts_env(conn, monkeypatch) -> None:
+    monkeypatch.setenv("AIRQMON_PUSH_ALLOWED_HOSTS", "push.custom.example")
+    with make_client(conn) as client:
+        allowed = client.post(
+            "/api/push/subscribe",
+            json={"endpoint": "https://eu.push.custom.example/send/1", "keys": {"p256dh": "abc", "auth": "def"}},
+        )
+        rejected = client.post(
+            "/api/push/subscribe",
+            json={"endpoint": "https://fcm.googleapis.com/fcm/send/1", "keys": {"p256dh": "abc", "auth": "def"}},
+        )
+
+    assert allowed.status_code == 200
+    assert rejected.status_code == 400
 
 
 def test_api_push_subscribe_enforces_subscription_cap_but_allows_updates(conn, monkeypatch) -> None:
@@ -266,14 +296,14 @@ def test_api_push_subscribe_enforces_subscription_cap_but_allows_updates(conn, m
     ep3 = "https://fcm.googleapis.com/fcm/send/three"
 
     with make_client(conn) as client:
-        assert client.post("/api/push/subscribe", json={"endpoint": ep1, "keys": {"p256dh": "a", "auth": "b"}}).status_code == 200
-        assert client.post("/api/push/subscribe", json={"endpoint": ep2, "keys": {"p256dh": "a", "auth": "b"}}).status_code == 200
+        assert client.post("/api/push/subscribe", json={"endpoint": ep1, "keys": {"p256dh": "AAAA", "auth": "BBBB"}}).status_code == 200
+        assert client.post("/api/push/subscribe", json={"endpoint": ep2, "keys": {"p256dh": "AAAA", "auth": "BBBB"}}).status_code == 200
 
         # Updating an existing subscription at the cap must still succeed.
-        assert client.post("/api/push/subscribe", json={"endpoint": ep1, "keys": {"p256dh": "new", "auth": "b"}}).status_code == 200
+        assert client.post("/api/push/subscribe", json={"endpoint": ep1, "keys": {"p256dh": "new", "auth": "BBBB"}}).status_code == 200
 
         # Adding a new subscription beyond the cap is rejected.
-        over_cap = client.post("/api/push/subscribe", json={"endpoint": ep3, "keys": {"p256dh": "a", "auth": "b"}})
+        over_cap = client.post("/api/push/subscribe", json={"endpoint": ep3, "keys": {"p256dh": "AAAA", "auth": "BBBB"}})
         assert over_cap.status_code == 429
         assert over_cap.json() == {"detail": "maximum number of push subscriptions reached"}
 
@@ -318,6 +348,7 @@ def test_static_assets_get_expected_cache_headers(conn, test_tmp_dir: Path) -> N
     assert index_response.headers["X-Content-Type-Options"] == "nosniff"
     assert index_response.headers["X-Frame-Options"] == "DENY"
     assert index_response.headers["Referrer-Policy"] == "no-referrer"
+    assert index_response.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
     assert "script-src 'self'" in index_response.headers["Content-Security-Policy"]
     assert worker_response.status_code == 200
     assert worker_response.headers["Cache-Control"] == "no-cache, no-store, must-revalidate"

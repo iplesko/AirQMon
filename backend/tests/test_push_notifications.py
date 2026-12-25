@@ -48,8 +48,8 @@ def test_build_recovery_payload_contains_expected_fields() -> None:
 
 
 def test_send_push_to_all_sends_to_each_subscription(conn, monkeypatch) -> None:
-    upsert_push_subscription(conn, "https://example.com/1", "key-1", "auth-1")
-    upsert_push_subscription(conn, "https://example.com/2", "key-2", "auth-2")
+    upsert_push_subscription(conn, "https://fcm.googleapis.com/fcm/send/1", "key-01", "auth-1")
+    upsert_push_subscription(conn, "https://fcm.googleapis.com/fcm/send/2", "key-02", "auth-2")
     calls: list[dict[str, object]] = []
 
     def fake_webpush(**kwargs):
@@ -69,13 +69,14 @@ def test_send_push_to_all_sends_to_each_subscription(conn, monkeypatch) -> None:
     assert calls[0]["data"] == "payload-json"
     assert calls[0]["headers"] == {"Urgency": "high"}
     assert calls[0]["ttl"] == 3600
+    assert calls[0]["timeout"] == push.PUSH_REQUEST_TIMEOUT_SECONDS
 
 
 def test_send_push_to_all_removes_expired_subscriptions(conn, monkeypatch, capsys) -> None:
-    expired_endpoint = "https://example.com/expired"
-    healthy_endpoint = "https://example.com/healthy"
-    upsert_push_subscription(conn, expired_endpoint, "key-1", "auth-1")
-    upsert_push_subscription(conn, healthy_endpoint, "key-2", "auth-2")
+    expired_endpoint = "https://fcm.googleapis.com/fcm/send/expired"
+    healthy_endpoint = "https://fcm.googleapis.com/fcm/send/healthy"
+    upsert_push_subscription(conn, expired_endpoint, "key-01", "auth-1")
+    upsert_push_subscription(conn, healthy_endpoint, "key-02", "auth-2")
 
     def fake_webpush(**kwargs):
         endpoint = kwargs["subscription_info"]["endpoint"]
@@ -100,8 +101,8 @@ def test_send_push_to_all_removes_expired_subscriptions(conn, monkeypatch, capsy
 
 
 def test_send_push_to_all_keeps_subscription_for_non_terminal_errors(conn, monkeypatch, capsys) -> None:
-    endpoint = "https://example.com/temporary-error"
-    upsert_push_subscription(conn, endpoint, "key-1", "auth-1")
+    endpoint = "https://fcm.googleapis.com/fcm/send/temporary-error"
+    upsert_push_subscription(conn, endpoint, "key-01", "auth-1")
 
     def fake_webpush(**_kwargs):
         raise WebPushException("temporary", response=type("Resp", (), {"status_code": 503})())
@@ -120,6 +121,39 @@ def test_send_push_to_all_keeps_subscription_for_non_terminal_errors(conn, monke
     assert stats == push.PushDeliveryStats(attempted=1, sent=0, removed=0)
     assert [row["endpoint"] for row in list_push_subscriptions(conn)] == [endpoint]
     assert endpoint in captured.err
+
+
+def test_send_push_to_all_skips_untrusted_stored_endpoints_and_bad_keys(conn, monkeypatch, capsys) -> None:
+    untrusted_endpoint = "https://127.0.0.1/internal"
+    bad_key_endpoint = "https://fcm.googleapis.com/fcm/send/bad-key"
+    healthy_endpoint = "https://fcm.googleapis.com/fcm/send/healthy-2"
+    upsert_push_subscription(conn, untrusted_endpoint, "key-01", "auth-1")
+    upsert_push_subscription(conn, bad_key_endpoint, "key-02", "auth-2")
+    upsert_push_subscription(conn, healthy_endpoint, "key-03", "auth-3")
+
+    sent_endpoints: list[str] = []
+
+    def fake_webpush(**kwargs):
+        endpoint = kwargs["subscription_info"]["endpoint"]
+        if endpoint == bad_key_endpoint:
+            raise ValueError("invalid p256dh point")
+        sent_endpoints.append(endpoint)
+
+    monkeypatch.setattr(push, "webpush", fake_webpush)
+
+    stats = push.send_push_to_all(
+        conn,
+        "payload-json",
+        "private-key.pem",
+        {"sub": "mailto:test@example.com"},
+    )
+
+    captured = capsys.readouterr()
+
+    assert stats == push.PushDeliveryStats(attempted=3, sent=1, removed=0)
+    assert sent_endpoints == [healthy_endpoint]
+    assert untrusted_endpoint in captured.err
+    assert bad_key_endpoint in captured.err
 
 
 def test_send_push_to_all_handles_empty_subscription_list(conn, monkeypatch) -> None:

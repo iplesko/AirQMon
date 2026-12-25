@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from pywebpush import WebPushException, webpush
 
 from db import delete_push_subscription, list_push_subscriptions
+from push_validation import validate_push_endpoint_url, validate_push_key
+
+PUSH_REQUEST_TIMEOUT_SECONDS = 10
 
 
 @dataclass(frozen=True)
@@ -57,11 +60,23 @@ def send_push_to_all(conn, payload: str, vapid_private_key: str, vapid_claims: d
     removed = 0
 
     for subscription in subscriptions:
+        endpoint = subscription['endpoint']
+        p256dh = subscription['p256dh']
+        auth = subscription['auth']
+
+        try:
+            validate_push_endpoint_url(endpoint)
+            validate_push_key(p256dh)
+            validate_push_key(auth)
+        except ValueError as exc:
+            print(f"Skipping invalid push subscription {endpoint}: {exc}", file=sys.stderr)
+            continue
+
         subscription_info = {
-            'endpoint': subscription['endpoint'],
+            'endpoint': endpoint,
             'keys': {
-                'p256dh': subscription['p256dh'],
-                'auth': subscription['auth'],
+                'p256dh': p256dh,
+                'auth': auth,
             },
         }
 
@@ -75,13 +90,16 @@ def send_push_to_all(conn, payload: str, vapid_private_key: str, vapid_claims: d
                     'Urgency': 'high',
                 },
                 ttl=3600,
+                timeout=PUSH_REQUEST_TIMEOUT_SECONDS,
             )
             sent += 1
         except WebPushException as exc:
             status_code = getattr(exc.response, 'status_code', None)
             if status_code in (404, 410):
-                delete_push_subscription(conn, subscription['endpoint'])
+                delete_push_subscription(conn, endpoint)
                 removed += 1
-            print(f"Failed to send push to endpoint {subscription['endpoint']}: {exc}", file=sys.stderr)
+            print(f"Failed to send push to endpoint {endpoint}: {exc}", file=sys.stderr)
+        except (ValueError, TypeError) as exc:
+            print(f"Failed to send push to endpoint {endpoint}: {exc}", file=sys.stderr)
 
     return PushDeliveryStats(attempted=attempted, sent=sent, removed=removed)

@@ -9,6 +9,7 @@ import threading
 import time
 import urllib.request
 from typing import Callable, Optional
+from urllib.parse import urlparse
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -18,6 +19,7 @@ DEFAULT_JWKS_CACHE_TTL_SECONDS = 3600.0
 DEFAULT_REFRESH_COOLDOWN_SECONDS = 30.0
 DEFAULT_CLOCK_SKEW_SECONDS = 60.0
 DEFAULT_JWKS_TIMEOUT_SECONDS = 5.0
+MAX_JWKS_RESPONSE_BYTES = 256 * 1024
 
 
 class CloudflareAccessError(Exception):
@@ -50,13 +52,20 @@ def _rsa_public_key_from_jwk(jwk: dict) -> Optional[rsa.RSAPublicKey]:
     return rsa.RSAPublicNumbers(e, n).public_key()
 
 
-def _default_fetch_jwks(certs_url: str, timeout: float = DEFAULT_JWKS_TIMEOUT_SECONDS) -> dict:
+def _default_fetch_jwks(
+    certs_url: str,
+    timeout: float = DEFAULT_JWKS_TIMEOUT_SECONDS,
+    max_bytes: int = MAX_JWKS_RESPONSE_BYTES,
+) -> dict:
     req = urllib.request.Request(
         certs_url,
         headers={'Accept': 'application/json', 'User-Agent': 'AirQMon/1.0'},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode('utf-8'))
+        raw = resp.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise CloudflareAccessError('Cloudflare Access JWKS response too large')
+    return json.loads(raw.decode('utf-8'))
 
 
 class CloudflareAccessVerifier:
@@ -72,8 +81,18 @@ class CloudflareAccessVerifier:
         now_fn: Callable[[], float] = time.time,
     ) -> None:
         normalized_domain = team_domain.strip().rstrip('/')
-        if not normalized_domain.startswith('https://') or len(normalized_domain) <= len('https://'):
-            raise RuntimeError('AIRQMON_CF_ACCESS_TEAM_DOMAIN must be an https:// URL')
+        parsed_domain = urlparse(normalized_domain)
+        if (
+            parsed_domain.scheme != 'https'
+            or not parsed_domain.hostname
+            or parsed_domain.username is not None
+            or parsed_domain.password is not None
+            or parsed_domain.path
+            or parsed_domain.params
+            or parsed_domain.query
+            or parsed_domain.fragment
+        ):
+            raise RuntimeError('AIRQMON_CF_ACCESS_TEAM_DOMAIN must be an https:// origin URL')
         normalized_aud = audience.strip()
         if not normalized_aud:
             raise RuntimeError('AIRQMON_CF_ACCESS_AUD must not be empty')
@@ -89,11 +108,20 @@ class CloudflareAccessVerifier:
 
         self._lock = threading.Lock()
         self._keys: dict[str, rsa.RSAPublicKey] = {}
-        self._last_fetch_ts: float = 0.0
+        self._last_fetch_ts: Optional[float] = None
+        self._last_attempt_ts: Optional[float] = None
+
+    def _can_attempt_refresh_locked(self, now: float) -> bool:
+        if self._last_attempt_ts is None:
+            return True
+        return (now - self._last_attempt_ts) >= self._refresh_cooldown
 
     def _refresh_keys_locked(self, now: float) -> None:
+        self._last_attempt_ts = now
         try:
             jwks = self._fetch_jwks(self.certs_url)
+        except CloudflareAccessError:
+            raise
         except Exception as exc:
             raise CloudflareAccessError('failed to fetch Cloudflare Access JWKS') from exc
 
@@ -110,7 +138,7 @@ class CloudflareAccessVerifier:
                 continue
             try:
                 key = _rsa_public_key_from_jwk(item)
-            except CloudflareAccessError:
+            except (CloudflareAccessError, ValueError):
                 continue
             if key is not None:
                 parsed[kid] = key
@@ -124,16 +152,24 @@ class CloudflareAccessVerifier:
     def _get_key(self, kid: str) -> rsa.RSAPublicKey:
         now = self._now()
         with self._lock:
-            cache_expired = not self._keys or (now - self._last_fetch_ts) >= self._cache_ttl
-            if cache_expired:
+            if not self._keys:
+                if not self._can_attempt_refresh_locked(now):
+                    raise CloudflareAccessError('Cloudflare Access JWKS refresh throttled')
                 self._refresh_keys_locked(now)
+            elif self._last_fetch_ts is None or (now - self._last_fetch_ts) >= self._cache_ttl:
+                if self._can_attempt_refresh_locked(now):
+                    try:
+                        self._refresh_keys_locked(now)
+                    except CloudflareAccessError:
+                        # Fall back to cached keys on transient JWKS fetch failures.
+                        pass
 
             key = self._keys.get(kid)
             if key is not None:
                 return key
 
             # Unknown kid may indicate a recent key rotation; allow a rate-limited refresh.
-            if (now - self._last_fetch_ts) >= self._refresh_cooldown:
+            if self._can_attempt_refresh_locked(now):
                 self._refresh_keys_locked(now)
                 key = self._keys.get(kid)
                 if key is not None:

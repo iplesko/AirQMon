@@ -68,44 +68,61 @@ def sampled_range_query(
     if target_points <= 0:
         return []
 
-    total_row = conn.execute(
-        'SELECT COUNT(*) FROM measurements WHERE ts BETWEEN ? AND ?',
-        (start_ts, end_ts),
-    ).fetchone()
-    total = int(total_row[0]) if total_row is not None else 0
-    if total == 0:
-        return []
-
-    if target_points == 1:
-        row = conn.execute(
-            'SELECT * FROM measurements WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1',
+    started_tx = not conn.in_transaction
+    if started_tx:
+        conn.execute('BEGIN')
+    try:
+        total_row = conn.execute(
+            'SELECT COUNT(*) FROM measurements WHERE ts BETWEEN ? AND ?',
             (start_ts, end_ts),
         ).fetchone()
-        return [dict(row)] if row is not None else []
+        total = int(total_row[0]) if total_row is not None else 0
+        if total == 0:
+            return []
 
-    if target_points >= total:
-        return range_query(conn, start_ts, end_ts)
+        if target_points == 1:
+            row = conn.execute(
+                'SELECT * FROM measurements WHERE ts BETWEEN ? AND ? ORDER BY ts DESC, id DESC LIMIT 1',
+                (start_ts, end_ts),
+            ).fetchone()
+            return [dict(row)] if row is not None else []
 
-    last_index = total - 1
-    step_count = target_points - 1
-    wanted = [i * last_index // step_count for i in range(target_points)]
-    wanted_pos = 0
-    next_index = wanted[0]
-    selected: List[Dict] = []
+        if target_points >= total:
+            cur = conn.execute(
+                'SELECT * FROM measurements WHERE ts BETWEEN ? AND ? ORDER BY ts ASC, id ASC',
+                (start_ts, end_ts),
+            )
+            try:
+                return [dict(r) for r in cur.fetchall()]
+            finally:
+                cur.close()
 
-    cur = conn.execute(
-        'SELECT * FROM measurements WHERE ts BETWEEN ? AND ? ORDER BY ts ASC',
-        (start_ts, end_ts),
-    )
-    for idx, row in enumerate(cur):
-        while wanted_pos < len(wanted) and idx == next_index:
-            selected.append(dict(row))
-            wanted_pos += 1
-            if wanted_pos >= len(wanted):
-                return selected
-            next_index = wanted[wanted_pos]
+        last_index = total - 1
+        step_count = target_points - 1
+        wanted = [i * last_index // step_count for i in range(target_points)]
+        wanted_pos = 0
+        next_index = wanted[0]
+        selected: List[Dict] = []
 
-    return selected
+        cur = conn.execute(
+            'SELECT * FROM measurements WHERE ts BETWEEN ? AND ? ORDER BY ts ASC, id ASC',
+            (start_ts, end_ts),
+        )
+        try:
+            for idx, row in enumerate(cur):
+                while wanted_pos < len(wanted) and idx == next_index:
+                    selected.append(dict(row))
+                    wanted_pos += 1
+                    if wanted_pos >= len(wanted):
+                        return selected
+                    next_index = wanted[wanted_pos]
+        finally:
+            cur.close()
+
+        return selected
+    finally:
+        if started_tx and conn.in_transaction:
+            conn.rollback()
 
 
 def query_after_id(conn: sqlite3.Connection, last_id: int, limit: int = 500) -> List[Dict]:
