@@ -24,6 +24,15 @@ DISPLAY_BRIGHTNESS_GPIO="18"
 PINCTRL_PATH="/usr/bin/pinctrl"
 FORCE_CONFIG="0"
 START_TARGET="0"
+UNIT_TMP_DIR=""
+
+cleanup() {
+    if [[ -n "${UNIT_TMP_DIR:-}" ]]; then
+        rm -rf -- "$UNIT_TMP_DIR"
+    fi
+}
+
+trap cleanup EXIT
 
 usage() {
     cat <<EOF
@@ -217,23 +226,23 @@ install_launcher() {
 }
 
 install_units() {
-    local tmp_dir
-    tmp_dir="$(mktemp -d)"
-    trap 'rm -rf -- "$tmp_dir"' EXIT
+    UNIT_TMP_DIR="$(mktemp -d)"
 
-    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-collector.service" "$tmp_dir/airqmon-collector.service" "$APP_USER"
-    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-web.service" "$tmp_dir/airqmon-web.service" "$APP_USER"
-    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-alerter.service" "$tmp_dir/airqmon-alerter.service" "$APP_USER"
-    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-display.service" "$tmp_dir/airqmon-display.service" "$APP_USER"
-    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-input.service" "$tmp_dir/airqmon-input.service" "$INPUT_USER"
+    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-collector.service" "$UNIT_TMP_DIR/airqmon-collector.service" "$APP_USER"
+    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-web.service" "$UNIT_TMP_DIR/airqmon-web.service" "$APP_USER"
+    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-alerter.service" "$UNIT_TMP_DIR/airqmon-alerter.service" "$APP_USER"
+    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-display.service" "$UNIT_TMP_DIR/airqmon-display.service" "$APP_USER"
+    render_unit "$SYSTEMD_SOURCE_DIR/airqmon-input.service" "$UNIT_TMP_DIR/airqmon-input.service" "$INPUT_USER"
 
     install -d -m 755 "$SYSTEMD_DIR"
-    install -m 644 "$tmp_dir/airqmon-collector.service" "$SYSTEMD_DIR/airqmon-collector.service"
-    install -m 644 "$tmp_dir/airqmon-web.service" "$SYSTEMD_DIR/airqmon-web.service"
-    install -m 644 "$tmp_dir/airqmon-alerter.service" "$SYSTEMD_DIR/airqmon-alerter.service"
-    install -m 644 "$tmp_dir/airqmon-display.service" "$SYSTEMD_DIR/airqmon-display.service"
-    install -m 644 "$tmp_dir/airqmon-input.service" "$SYSTEMD_DIR/airqmon-input.service"
+    install -m 644 "$UNIT_TMP_DIR/airqmon-collector.service" "$SYSTEMD_DIR/airqmon-collector.service"
+    install -m 644 "$UNIT_TMP_DIR/airqmon-web.service" "$SYSTEMD_DIR/airqmon-web.service"
+    install -m 644 "$UNIT_TMP_DIR/airqmon-alerter.service" "$SYSTEMD_DIR/airqmon-alerter.service"
+    install -m 644 "$UNIT_TMP_DIR/airqmon-display.service" "$SYSTEMD_DIR/airqmon-display.service"
+    install -m 644 "$UNIT_TMP_DIR/airqmon-input.service" "$SYSTEMD_DIR/airqmon-input.service"
     install -m 644 "$SYSTEMD_SOURCE_DIR/airqmon.target" "$SYSTEMD_DIR/airqmon.target"
+    rm -rf -- "$UNIT_TMP_DIR"
+    UNIT_TMP_DIR=""
     log "Installed AirQMon systemd units into $SYSTEMD_DIR"
 }
 
