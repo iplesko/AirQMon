@@ -4,15 +4,19 @@ from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 from pydantic import BaseModel
 from typing import Optional
+from urllib.parse import urlparse
 import base64
+import ipaddress
 import os
 import time
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
 
 from db import (
+    count_push_subscriptions,
     delete_push_subscription,
     get_conn,
+    has_push_subscription,
     init_db,
     latest,
     range_query,
@@ -23,6 +27,18 @@ from runtime_config import RuntimeConfig, persist_runtime_config, read_runtime_c
 
 DEFAULT_POINTS = 500
 MAX_POINTS = 10000
+MAX_PUSH_ENDPOINT_LEN = 2048
+MAX_PUSH_KEY_LEN = 512
+DEFAULT_MAX_PUSH_SUBSCRIPTIONS = 20
+DEFAULT_PUSH_ALLOWED_HOSTS = (
+    'fcm.googleapis.com',
+    'android.googleapis.com',
+    'updates.push.services.mozilla.com',
+    'push.services.mozilla.com',
+    'web.push.apple.com',
+    'push.apple.com',
+    'notify.windows.com',
+)
 
 DB_PATH = os.getenv('AIRQMON_DB_PATH', str(DEFAULT_DB_PATH))
 
@@ -65,6 +81,68 @@ def get_vapid_public_key() -> str:
         format=PublicFormat.UncompressedPoint,
     )
     return base64.urlsafe_b64encode(public_bytes).rstrip(b'=').decode('ascii')
+
+
+def get_allowed_push_hosts() -> tuple[str, ...]:
+    raw = os.getenv('AIRQMON_PUSH_ALLOWED_HOSTS', '').strip()
+    if not raw:
+        return DEFAULT_PUSH_ALLOWED_HOSTS
+    hosts = tuple(
+        host.strip().lstrip('.').rstrip('.').lower()
+        for host in raw.split(',')
+        if host.strip().lstrip('.').rstrip('.')
+    )
+    return hosts or DEFAULT_PUSH_ALLOWED_HOSTS
+
+
+def get_max_push_subscriptions() -> int:
+    raw = os.getenv('AIRQMON_MAX_PUSH_SUBSCRIPTIONS', '').strip()
+    if not raw:
+        return DEFAULT_MAX_PUSH_SUBSCRIPTIONS
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_PUSH_SUBSCRIPTIONS
+    return max(1, value)
+
+
+def _is_ip_literal(hostname: str) -> bool:
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        return False
+
+
+def validate_push_endpoint(endpoint: str, allowed_hosts: Optional[tuple[str, ...]] = None) -> None:
+    if len(endpoint) > MAX_PUSH_ENDPOINT_LEN:
+        raise HTTPException(status_code=400, detail='endpoint is too long')
+    if any(ch.isspace() or ord(ch) < 32 for ch in endpoint):
+        raise HTTPException(status_code=400, detail='endpoint contains invalid characters')
+
+    parsed = urlparse(endpoint)
+    if parsed.scheme != 'https':
+        raise HTTPException(status_code=400, detail='endpoint must use https')
+    if parsed.username is not None or parsed.password is not None:
+        raise HTTPException(status_code=400, detail='endpoint must not include credentials')
+
+    try:
+        port = parsed.port
+    except ValueError:
+        raise HTTPException(status_code=400, detail='endpoint has an invalid port')
+    if port not in (None, 443):
+        raise HTTPException(status_code=400, detail='endpoint must use the default https port')
+
+    hostname = (parsed.hostname or '').rstrip('.').lower()
+    if not hostname or _is_ip_literal(hostname):
+        raise HTTPException(status_code=400, detail='endpoint host is not an allowed push service')
+
+    permitted = get_allowed_push_hosts() if allowed_hosts is None else allowed_hosts
+    if not any(hostname == allowed or hostname.endswith(f'.{allowed}') for allowed in permitted):
+        raise HTTPException(status_code=400, detail='endpoint host is not an allowed push service')
+
+    if not parsed.path or parsed.path == '/':
+        raise HTTPException(status_code=400, detail='endpoint must include a path')
 
 
 def sieve_evenly(rows, target_points: int):
@@ -165,8 +243,14 @@ def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_D
 
         if not endpoint or not p256dh or not auth:
             raise HTTPException(status_code=400, detail='endpoint and keys must not be empty')
-        if not endpoint.startswith('https://'):
-            raise HTTPException(status_code=400, detail='endpoint must use https')
+        if len(p256dh) > MAX_PUSH_KEY_LEN or len(auth) > MAX_PUSH_KEY_LEN:
+            raise HTTPException(status_code=400, detail='push subscription keys are too long')
+
+        validate_push_endpoint(endpoint)
+
+        max_subscriptions = get_max_push_subscriptions()
+        if not has_push_subscription(db_conn, endpoint) and count_push_subscriptions(db_conn) >= max_subscriptions:
+            raise HTTPException(status_code=429, detail='maximum number of push subscriptions reached')
 
         upsert_push_subscription(db_conn, endpoint, p256dh, auth)
         return {'ok': True}
@@ -176,6 +260,8 @@ def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_D
         endpoint = payload.endpoint.strip()
         if not endpoint:
             raise HTTPException(status_code=400, detail='endpoint must not be empty')
+        if len(endpoint) > MAX_PUSH_ENDPOINT_LEN:
+            raise HTTPException(status_code=400, detail='endpoint is too long')
 
         deleted = delete_push_subscription(db_conn, endpoint)
         return {'ok': True, 'deleted': deleted > 0}

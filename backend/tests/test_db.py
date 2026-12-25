@@ -101,5 +101,9 @@ def test_push_subscription_upsert_updates_existing_row(conn) -> None:
             "updated_ts": 200,
         }
     ]
+    assert db.has_push_subscription(conn, endpoint) is True
+    assert db.count_push_subscriptions(conn) == 1
     assert db.delete_push_subscription(conn, endpoint) == 1
+    assert db.has_push_subscription(conn, endpoint) is False
+    assert db.count_push_subscriptions(conn) == 0
     assert db.list_push_subscriptions(conn) == []

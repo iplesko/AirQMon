@@ -154,25 +154,26 @@ def test_api_push_public_key_returns_503_when_not_configured(conn, monkeypatch) 
 
 
 def test_api_push_subscribe_validates_and_upserts_subscriptions(conn) -> None:
+    endpoint = "https://fcm.googleapis.com/fcm/send/device-1"
     with make_client(conn) as client:
         invalid = client.post(
             "/api/push/subscribe",
             json={
-                "endpoint": "http://example.com/push",
+                "endpoint": "http://fcm.googleapis.com/fcm/send/device-1",
                 "keys": {"p256dh": "abc", "auth": "def"},
             },
         )
         first = client.post(
             "/api/push/subscribe",
             json={
-                "endpoint": "https://example.com/push",
+                "endpoint": endpoint,
                 "keys": {"p256dh": "abc", "auth": "def"},
             },
         )
         second = client.post(
             "/api/push/subscribe",
             json={
-                "endpoint": "https://example.com/push",
+                "endpoint": endpoint,
                 "keys": {"p256dh": "updated", "auth": "secret"},
             },
         )
@@ -185,22 +186,89 @@ def test_api_push_subscribe_validates_and_upserts_subscriptions(conn) -> None:
     assert list_push_subscriptions(conn)[0]["auth"] == "secret"
 
 
+def test_api_push_subscribe_blocks_ssrf_and_untrusted_endpoints(conn) -> None:
+    rejected_endpoints = [
+        "https://example.com/push",
+        "https://fcm.googleapis.com.attacker.test/fcm/send/1",
+        "https://evilfcm.googleapis.com/fcm/send/1",
+        "https://127.0.0.1/admin",
+        "https://192.168.100.1/router",
+        "https://[::1]/admin",
+        "https://localhost/api",
+        "https://fcm.googleapis.com:8443/fcm/send/1",
+        "https://user:pass@fcm.googleapis.com/fcm/send/1",
+        "https://fcm.googleapis.com/",
+        "https://fcm.googleapis.com/fcm/send/" + "a" * server.MAX_PUSH_ENDPOINT_LEN,
+    ]
+    allowed_endpoints = [
+        "https://fcm.googleapis.com/fcm/send/token-1",
+        "https://updates.push.services.mozilla.com/wpush/v2/token-2",
+        "https://web.push.apple.com/token-3",
+        "https://us-east.push.apple.com/token-4",
+        "https://wns2-bl2p.notify.windows.com/w/?token=5",
+    ]
+
+    with make_client(conn) as client:
+        for bad in rejected_endpoints:
+            resp = client.post(
+                "/api/push/subscribe",
+                json={"endpoint": bad, "keys": {"p256dh": "abc", "auth": "def"}},
+            )
+            assert resp.status_code == 400, f"Expected 400 for {bad}, got {resp.status_code}"
+
+        oversized_key = client.post(
+            "/api/push/subscribe",
+            json={
+                "endpoint": allowed_endpoints[0],
+                "keys": {"p256dh": "a" * (server.MAX_PUSH_KEY_LEN + 1), "auth": "def"},
+            },
+        )
+        assert oversized_key.status_code == 400
+
+        for good in allowed_endpoints:
+            resp = client.post(
+                "/api/push/subscribe",
+                json={"endpoint": good, "keys": {"p256dh": "abc", "auth": "def"}},
+            )
+            assert resp.status_code == 200, f"Expected 200 for {good}, got {resp.text}"
+
+
+def test_api_push_subscribe_enforces_subscription_cap_but_allows_updates(conn, monkeypatch) -> None:
+    monkeypatch.setenv("AIRQMON_MAX_PUSH_SUBSCRIPTIONS", "2")
+    ep1 = "https://fcm.googleapis.com/fcm/send/one"
+    ep2 = "https://fcm.googleapis.com/fcm/send/two"
+    ep3 = "https://fcm.googleapis.com/fcm/send/three"
+
+    with make_client(conn) as client:
+        assert client.post("/api/push/subscribe", json={"endpoint": ep1, "keys": {"p256dh": "a", "auth": "b"}}).status_code == 200
+        assert client.post("/api/push/subscribe", json={"endpoint": ep2, "keys": {"p256dh": "a", "auth": "b"}}).status_code == 200
+
+        # Updating an existing subscription at the cap must still succeed.
+        assert client.post("/api/push/subscribe", json={"endpoint": ep1, "keys": {"p256dh": "new", "auth": "b"}}).status_code == 200
+
+        # Adding a new subscription beyond the cap is rejected.
+        over_cap = client.post("/api/push/subscribe", json={"endpoint": ep3, "keys": {"p256dh": "a", "auth": "b"}})
+        assert over_cap.status_code == 429
+        assert over_cap.json() == {"detail": "maximum number of push subscriptions reached"}
+
+
 def test_api_push_unsubscribe_reports_whether_subscription_existed(conn) -> None:
+    endpoint = "https://fcm.googleapis.com/fcm/send/device-unsub"
     with make_client(conn) as client:
         client.post(
             "/api/push/subscribe",
             json={
-                "endpoint": "https://example.com/push",
+                "endpoint": endpoint,
                 "keys": {"p256dh": "abc", "auth": "def"},
             },
         )
         deleted = client.post(
             "/api/push/unsubscribe",
-            json={"endpoint": "https://example.com/push"},
+            json={"endpoint": endpoint},
         )
         missing = client.post(
             "/api/push/unsubscribe",
-            json={"endpoint": "https://example.com/push"},
+            json={"endpoint": endpoint},
         )
 
     assert deleted.status_code == 200

@@ -109,6 +109,19 @@ def delete_push_subscription(conn: sqlite3.Connection, endpoint: str) -> int:
     return cur.rowcount
 
 
+def has_push_subscription(conn: sqlite3.Connection, endpoint: str) -> bool:
+    row = conn.execute(
+        'SELECT 1 FROM push_subscriptions WHERE endpoint = ? LIMIT 1',
+        (endpoint,),
+    ).fetchone()
+    return row is not None
+
+
+def count_push_subscriptions(conn: sqlite3.Connection) -> int:
+    row = conn.execute('SELECT COUNT(*) FROM push_subscriptions').fetchone()
+    return int(row[0]) if row is not None else 0
+
+
 def list_push_subscriptions(conn: sqlite3.Connection) -> List[Dict]:
     cur = conn.cursor()
     rows = cur.execute(

@@ -52,7 +52,7 @@ Endpoints:
 - `GET /api/config`: returns runtime config (`co2_high`, `co2_clear`, `cooldown_seconds`, `display_brightness`, `night_mode_enabled`).
 - `PUT /api/config`: replaces runtime config values (`co2_high`, `co2_clear`, `cooldown_seconds`) and optionally updates `display_brightness` and `night_mode_enabled`.
 - `GET /api/push/public-key`: returns configured VAPID public key for browser subscription.
-- `POST /api/push/subscribe`: upserts browser push subscription (`endpoint`, `keys.p256dh`, `keys.auth`).
+- `POST /api/push/subscribe`: upserts browser push subscription (`endpoint`, `keys.p256dh`, `keys.auth`). Validates endpoints against an allowlist of standard browser Web Push hosts (configurable via `AIRQMON_PUSH_ALLOWED_HOSTS`), enforces payload length bounds, and caps total stored subscriptions (default `20`, configurable via `AIRQMON_MAX_PUSH_SUBSCRIPTIONS`).
 - `POST /api/push/unsubscribe`: removes a stored browser subscription by endpoint.
 
 Static serving:
