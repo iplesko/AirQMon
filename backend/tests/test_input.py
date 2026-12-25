@@ -38,6 +38,32 @@ def test_resolve_shutdown_command_falls_back_to_systemctl(monkeypatch) -> None:
     assert input_service.resolve_shutdown_command() == ("/bin/systemctl", "poweroff")
 
 
+def test_resolve_shutdown_command_prefers_systemctl_when_non_root(monkeypatch) -> None:
+    monkeypatch.setattr(input_service.os, "geteuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(
+        input_service,
+        "_first_existing_path",
+        lambda paths: "/usr/bin/systemctl"
+        if paths == input_service.SYSTEMCTL_CANDIDATE_PATHS
+        else "/usr/sbin/poweroff",
+    )
+
+    assert input_service.resolve_shutdown_command() == ("/usr/bin/systemctl", "poweroff")
+
+
+def test_resolve_shutdown_command_prefers_poweroff_when_root(monkeypatch) -> None:
+    monkeypatch.setattr(input_service.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(
+        input_service,
+        "_first_existing_path",
+        lambda paths: "/usr/bin/systemctl"
+        if paths == input_service.SYSTEMCTL_CANDIDATE_PATHS
+        else "/usr/sbin/poweroff",
+    )
+
+    assert input_service.resolve_shutdown_command() == ("/usr/sbin/poweroff",)
+
+
 def test_request_system_shutdown_returns_false_without_command(capsys) -> None:
     result = input_service.request_system_shutdown(None)
 

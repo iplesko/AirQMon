@@ -5,7 +5,7 @@ PartOf=airqmon.target
 
 [Service]
 Type=simple
-User=root
+User=admin
 EnvironmentFile=-/etc/airqmon/airqmon.env
 ExecStart=/usr/local/bin/airqmon-launch input
 Restart=on-failure

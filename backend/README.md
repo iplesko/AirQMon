@@ -92,8 +92,8 @@ CLI options:
 
 - Owns the Grove Touch Sensor on `GPIO24` (physical pin `18`).
 - A touch switches layouts immediately by signaling the display process on button press.
-- A 5-second hold requests a full Raspberry Pi shutdown.
-- Intended to run as `root` when you want shutdown support.
+- A 5-second hold requests a full Raspberry Pi shutdown (`systemctl poweroff` when running non-root).
+- Runs as a non-root user in the `gpio` group, using the scoped polkit rule in `ops/polkit/50-airqmon-poweroff.rules` to allow only system power-off without executing Python as `root`.
 
 ## Requirements
 
@@ -262,6 +262,7 @@ The repository includes:
 - `ops/systemd/airqmon-display.service`
 - `ops/systemd/airqmon-input.service`
 - `ops/systemd/airqmon.target`
+- `ops/polkit/50-airqmon-poweroff.rules`
 - `ops/airqmon-launch.sh`
 - `ops/install_systemd.sh`
 
@@ -316,8 +317,8 @@ For normal operation, manage the backend with `systemctl`. The launcher is still
 
 Default behavior:
 
-- collector, web, alerter, and display run as the `sudo` caller (`$SUDO_USER`) when available
-- input runs as `root`
+- collector, web, alerter, display, and input all run as the `sudo` caller (`$SUDO_USER`) when available (non-root)
+- a scoped polkit rule (`/etc/polkit-1/rules.d/50-airqmon-poweroff.rules`) grants only the input user permission to power off the Pi via `systemctl poweroff` (ensure the user is in the `gpio` group)
 - backend path comes from the checked-out repository location
 - python path defaults to `backend/venv/bin/python`
 - database path defaults to `backend/data.db`
@@ -328,7 +329,7 @@ To customize users, paths, or intervals during install:
 ```bash
 sudo bash backend/ops/install_systemd.sh \
   --app-user admin \
-  --input-user root \
+  --input-user admin \
   --python /home/admin/airqmon/backend/venv/bin/python \
   --db /home/admin/airqmon/backend/data.db \
   --app-env-file /home/admin/airqmon/backend/.env \

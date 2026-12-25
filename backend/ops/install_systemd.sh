@@ -6,12 +6,14 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 OPS_DIR="$SCRIPT_DIR"
 BACKEND_DIR="$(cd -- "$OPS_DIR/.." && pwd)"
 SYSTEMD_SOURCE_DIR="$OPS_DIR/systemd"
+POLKIT_RULES_SOURCE="$OPS_DIR/polkit/50-airqmon-poweroff.rules"
 
 APP_USER="${SUDO_USER:-admin}"
-INPUT_USER="root"
+INPUT_USER=""
 CONFIG_PATH="/etc/airqmon/airqmon.env"
 LAUNCHER_PATH="/usr/local/bin/airqmon-launch"
 SYSTEMD_DIR="/etc/systemd/system"
+POLKIT_RULES_DIR="/etc/polkit-1/rules.d"
 PYTHON_PATH="$BACKEND_DIR/venv/bin/python"
 DB_PATH="$BACKEND_DIR/data.db"
 APP_ENV_FILE="$BACKEND_DIR/.env"
@@ -29,7 +31,7 @@ Usage: sudo bash backend/ops/install_systemd.sh [options]
 
 Options:
   --app-user USER                User for collector, web, alerter, and display
-  --input-user USER              User for input service (default: root)
+  --input-user USER              User for input service (default: same as --app-user)
   --python PATH                  Python interpreter path
   --db PATH                      SQLite database path
   --app-env-file PATH            Application env file used by web and alerter
@@ -41,6 +43,7 @@ Options:
   --config-path PATH             Shared AirQMon service config path
   --launcher-path PATH           Installed launcher path
   --systemd-dir PATH             systemd unit directory
+  --polkit-dir PATH              polkit rules directory (default: /etc/polkit-1/rules.d)
   --force-config                 Overwrite an existing shared service config
   --start                        Enable and start airqmon.target after install
   --help                         Show this help text
@@ -115,6 +118,10 @@ parse_args() {
                 SYSTEMD_DIR="$2"
                 shift 2
                 ;;
+            --polkit-dir)
+                POLKIT_RULES_DIR="$2"
+                shift 2
+                ;;
             --force-config)
                 FORCE_CONFIG="1"
                 shift
@@ -142,6 +149,13 @@ require_root() {
 }
 
 validate_inputs() {
+    if [[ -z "$INPUT_USER" ]]; then
+        INPUT_USER="$APP_USER"
+    fi
+
+    [[ "$APP_USER" =~ ^[a-zA-Z0-9._-]+$ ]] || fail "Invalid --app-user value: $APP_USER"
+    [[ "$INPUT_USER" =~ ^[a-zA-Z0-9._-]+$ ]] || fail "Invalid --input-user value: $INPUT_USER"
+
     command -v systemctl >/dev/null 2>&1 || fail "systemctl was not found. This installer is intended for systemd-based Linux systems."
     [[ -d "$BACKEND_DIR/src" ]] || fail "Missing source directory at $BACKEND_DIR/src"
     [[ -f "$OPS_DIR/airqmon-launch.sh" ]] || fail "Missing launcher script at $OPS_DIR/airqmon-launch.sh"
@@ -151,6 +165,9 @@ validate_inputs() {
     [[ -f "$SYSTEMD_SOURCE_DIR/airqmon-alerter.service" ]] || fail "Missing alerter unit in $SYSTEMD_SOURCE_DIR"
     [[ -f "$SYSTEMD_SOURCE_DIR/airqmon-display.service" ]] || fail "Missing display unit in $SYSTEMD_SOURCE_DIR"
     [[ -f "$SYSTEMD_SOURCE_DIR/airqmon-input.service" ]] || fail "Missing input unit in $SYSTEMD_SOURCE_DIR"
+    if [[ "$INPUT_USER" != "root" ]]; then
+        [[ -f "$POLKIT_RULES_SOURCE" ]] || fail "Missing polkit rule template at $POLKIT_RULES_SOURCE"
+    fi
     [[ -x "$PYTHON_PATH" ]] || fail "Python interpreter was not found or is not executable: $PYTHON_PATH"
 }
 
@@ -220,6 +237,21 @@ install_units() {
     log "Installed AirQMon systemd units into $SYSTEMD_DIR"
 }
 
+install_polkit_rule() {
+    local target_rule="$POLKIT_RULES_DIR/50-airqmon-poweroff.rules"
+    if [[ "$INPUT_USER" == "root" ]]; then
+        rm -f "$target_rule"
+        return
+    fi
+
+    local escaped_user
+    escaped_user="$(escape_sed_replacement "$INPUT_USER")"
+    install -d -m 755 "$POLKIT_RULES_DIR"
+    sed "s/__AIRQMON_INPUT_USER__/${escaped_user}/g" "$POLKIT_RULES_SOURCE" >"$target_rule"
+    chmod 644 "$target_rule"
+    log "Installed scoped polkit poweroff rule for $INPUT_USER at $target_rule"
+}
+
 reload_systemd() {
     systemctl daemon-reload
     systemctl enable airqmon.target
@@ -260,6 +292,7 @@ main() {
     install_launcher
     write_config
     install_units
+    install_polkit_rule
     reload_systemd
     print_notes
 }

@@ -44,6 +44,12 @@ def _first_existing_path(paths: tuple[str, ...]) -> Optional[str]:
 
 
 def resolve_shutdown_command() -> Optional[tuple[str, ...]]:
+    is_non_root = hasattr(os, "geteuid") and os.geteuid() != 0
+    if is_non_root:
+        systemctl_binary = _first_existing_path(SYSTEMCTL_CANDIDATE_PATHS)
+        if systemctl_binary is not None:
+            return (systemctl_binary, "poweroff")
+
     poweroff_binary = _first_existing_path(POWEROFF_CANDIDATE_PATHS)
     if poweroff_binary is not None:
         return (poweroff_binary,)

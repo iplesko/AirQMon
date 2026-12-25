@@ -1,0 +1,9 @@
+// Allow only the configured AirQMon input service user to power off the host
+// when the local hardware button is held, without running Python as root.
+polkit.addRule(function(action, subject) {
+    if ((action.id === "org.freedesktop.login1.power-off" ||
+         action.id === "org.freedesktop.login1.power-off-multiple-sessions") &&
+        subject.user === "__AIRQMON_INPUT_USER__") {
+        return polkit.Result.YES;
+    }
+});

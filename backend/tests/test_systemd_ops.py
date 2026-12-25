@@ -61,3 +61,22 @@ def test_ops_shell_scripts_pass_bash_syntax_check() -> None:
             check=False,
         )
         assert result.returncode == 0, f"{script} syntax error: {result.stderr}"
+
+
+def test_input_service_does_not_default_to_root_and_has_scoped_polkit_rule() -> None:
+    input_unit = _read_unit("airqmon-input.service")
+    assert "User=root" not in input_unit
+
+    polkit_rule = (OPS_DIR / "polkit" / "50-airqmon-poweroff.rules").read_text(encoding="utf-8")
+    assert "org.freedesktop.login1.power-off" in polkit_rule
+    assert "org.freedesktop.login1.power-off-multiple-sessions" in polkit_rule
+    assert "__AIRQMON_INPUT_USER__" in polkit_rule
+
+    help_output = subprocess.run(
+        ["bash", str(OPS_DIR / "install_systemd.sh"), "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "default: same as --app-user" in help_output
+    assert "--polkit-dir" in help_output
