@@ -67,6 +67,40 @@ def test_api_data_rejects_start_after_end(conn) -> None:
     assert response.json() == {"detail": "start must be <= end"}
 
 
+def test_api_data_rejects_range_exceeding_maximum_window(conn) -> None:
+    with make_client(conn) as client:
+        response = client.get(
+            "/api/data",
+            params={"start": 0, "end": server.MAX_DATA_RANGE_SECONDS + 1},
+        )
+
+    assert response.status_code == 400
+    assert "exceeds maximum" in response.json()["detail"]
+
+
+def test_api_handles_concurrent_sqlite_requests_safely(conn) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    for idx in range(50):
+        insert_measurement(conn, 1_000 + idx * 5, 600.0 + idx, 21.0, 40.0)
+
+    with make_client(conn) as client:
+        def hit_endpoint(i: int) -> int:
+            if i % 3 == 0:
+                return client.get("/api/latest").status_code
+            if i % 3 == 1:
+                return client.get("/api/data", params={"start": 1_000, "end": 1_500, "points": 10}).status_code
+            return client.put(
+                "/api/config",
+                json={"co2_high": 1500, "co2_clear": 500, "cooldown_seconds": 1800},
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            statuses = list(pool.map(hit_endpoint, range(30)))
+
+    assert statuses == [200] * 30
+
+
 def test_api_config_returns_defaults_and_persists_them(conn) -> None:
     with make_client(conn) as client:
         response = client.get("/api/config")

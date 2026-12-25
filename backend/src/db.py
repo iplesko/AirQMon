@@ -27,9 +27,11 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 def get_conn(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA busy_timeout = 5000')
     return conn
 
 def init_db(conn: sqlite3.Connection) -> None:
+    conn.execute('PRAGMA journal_mode = WAL')
     conn.executescript(SCHEMA)
     conn.commit()
 
@@ -55,6 +57,55 @@ def range_query(conn: sqlite3.Connection, start_ts: int, end_ts: int) -> List[Di
     cur = conn.cursor()
     rows = cur.execute('SELECT * FROM measurements WHERE ts BETWEEN ? AND ? ORDER BY ts ASC', (start_ts, end_ts)).fetchall()
     return [dict(r) for r in rows]
+
+
+def sampled_range_query(
+    conn: sqlite3.Connection,
+    start_ts: int,
+    end_ts: int,
+    target_points: int,
+) -> List[Dict]:
+    if target_points <= 0:
+        return []
+
+    total_row = conn.execute(
+        'SELECT COUNT(*) FROM measurements WHERE ts BETWEEN ? AND ?',
+        (start_ts, end_ts),
+    ).fetchone()
+    total = int(total_row[0]) if total_row is not None else 0
+    if total == 0:
+        return []
+
+    if target_points == 1:
+        row = conn.execute(
+            'SELECT * FROM measurements WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1',
+            (start_ts, end_ts),
+        ).fetchone()
+        return [dict(row)] if row is not None else []
+
+    if target_points >= total:
+        return range_query(conn, start_ts, end_ts)
+
+    last_index = total - 1
+    step_count = target_points - 1
+    wanted = [i * last_index // step_count for i in range(target_points)]
+    wanted_pos = 0
+    next_index = wanted[0]
+    selected: List[Dict] = []
+
+    cur = conn.execute(
+        'SELECT * FROM measurements WHERE ts BETWEEN ? AND ? ORDER BY ts ASC',
+        (start_ts, end_ts),
+    )
+    for idx, row in enumerate(cur):
+        while wanted_pos < len(wanted) and idx == next_index:
+            selected.append(dict(row))
+            wanted_pos += 1
+            if wanted_pos >= len(wanted):
+                return selected
+            next_index = wanted[wanted_pos]
+
+    return selected
 
 
 def query_after_id(conn: sqlite3.Connection, last_id: int, limit: int = 500) -> List[Dict]:

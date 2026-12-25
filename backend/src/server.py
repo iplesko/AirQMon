@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import base64
 import ipaddress
 import os
+import threading
 import time
 
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
@@ -19,7 +20,7 @@ from db import (
     has_push_subscription,
     init_db,
     latest,
-    range_query,
+    sampled_range_query,
     upsert_push_subscription,
 )
 from paths import DEFAULT_DB_PATH, FRONTEND_DIST_DIR
@@ -27,6 +28,7 @@ from runtime_config import RuntimeConfig, persist_runtime_config, read_runtime_c
 
 DEFAULT_POINTS = 500
 MAX_POINTS = 10000
+MAX_DATA_RANGE_SECONDS = 30 * 24 * 3600
 MAX_PUSH_ENDPOINT_LEN = 2048
 MAX_PUSH_KEY_LEN = 512
 DEFAULT_MAX_PUSH_SUBSCRIPTIONS = 20
@@ -162,8 +164,11 @@ def sieve_evenly(rows, target_points: int):
 def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_DIR) -> FastAPI:
     app = FastAPI()
     db_conn = conn if conn is not None else get_conn(DB_PATH)
-    init_db(db_conn)
+    db_lock = threading.Lock()
+    with db_lock:
+        init_db(db_conn)
     app.state.db_conn = db_conn
+    app.state.db_lock = db_lock
 
     @app.middleware('http')
     async def set_static_cache_headers(request: Request, call_next):
@@ -185,7 +190,8 @@ def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_D
 
     @app.get('/api/latest')
     def api_latest():
-        row = latest(db_conn)
+        with db_lock:
+            row = latest(db_conn)
         if not row:
             raise HTTPException(status_code=404, detail='no data')
         return row
@@ -204,31 +210,38 @@ def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_D
             start = end - 24 * 3600
         if start > end:
             raise HTTPException(status_code=400, detail='start must be <= end')
+        if end - start > MAX_DATA_RANGE_SECONDS:
+            raise HTTPException(
+                status_code=400,
+                detail=f'requested range exceeds maximum of {MAX_DATA_RANGE_SECONDS} seconds',
+            )
 
-        rows = range_query(db_conn, int(start), int(end))
-        rows = sieve_evenly(rows, points)
+        with db_lock:
+            rows = sampled_range_query(db_conn, int(start), int(end), points)
         return {'data': rows}
 
     @app.get('/api/config')
     def api_config():
-        return asdict(read_runtime_config(db_conn, persist_defaults=True))
+        with db_lock:
+            return asdict(read_runtime_config(db_conn, persist_defaults=True))
 
     @app.put('/api/config')
     def api_put_config(payload: ConfigPatchRequest):
-        current_config = read_runtime_config(db_conn, persist_defaults=True)
-        updated_config = RuntimeConfig(
-            co2_high=payload.co2_high,
-            co2_clear=payload.co2_clear,
-            cooldown_seconds=payload.cooldown_seconds,
-            display_brightness=current_config.display_brightness if payload.display_brightness is None else payload.display_brightness,
-            night_mode_enabled=current_config.night_mode_enabled if payload.night_mode_enabled is None else payload.night_mode_enabled,
-        )
-        try:
-            validate_runtime_config(updated_config)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+        with db_lock:
+            current_config = read_runtime_config(db_conn, persist_defaults=True)
+            updated_config = RuntimeConfig(
+                co2_high=payload.co2_high,
+                co2_clear=payload.co2_clear,
+                cooldown_seconds=payload.cooldown_seconds,
+                display_brightness=current_config.display_brightness if payload.display_brightness is None else payload.display_brightness,
+                night_mode_enabled=current_config.night_mode_enabled if payload.night_mode_enabled is None else payload.night_mode_enabled,
+            )
+            try:
+                validate_runtime_config(updated_config)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
 
-        persist_runtime_config(db_conn, updated_config)
+            persist_runtime_config(db_conn, updated_config)
         return asdict(updated_config)
 
     @app.get('/api/push/public-key')
@@ -249,10 +262,11 @@ def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_D
         validate_push_endpoint(endpoint)
 
         max_subscriptions = get_max_push_subscriptions()
-        if not has_push_subscription(db_conn, endpoint) and count_push_subscriptions(db_conn) >= max_subscriptions:
-            raise HTTPException(status_code=429, detail='maximum number of push subscriptions reached')
+        with db_lock:
+            if not has_push_subscription(db_conn, endpoint) and count_push_subscriptions(db_conn) >= max_subscriptions:
+                raise HTTPException(status_code=429, detail='maximum number of push subscriptions reached')
 
-        upsert_push_subscription(db_conn, endpoint, p256dh, auth)
+            upsert_push_subscription(db_conn, endpoint, p256dh, auth)
         return {'ok': True}
 
     @app.post('/api/push/unsubscribe')
@@ -263,7 +277,8 @@ def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_D
         if len(endpoint) > MAX_PUSH_ENDPOINT_LEN:
             raise HTTPException(status_code=400, detail='endpoint is too long')
 
-        deleted = delete_push_subscription(db_conn, endpoint)
+        with db_lock:
+            deleted = delete_push_subscription(db_conn, endpoint)
         return {'ok': True, 'deleted': deleted > 0}
 
     frontend_dir = None if frontend_dist_dir is None else Path(frontend_dist_dir)

@@ -46,9 +46,9 @@ Endpoints:
 
 - `GET /api/latest`: latest measurement row.
 - `GET /api/data?start=<unix>&end=<unix>&points=<n>`:
-  - `start`/`end` are optional UNIX timestamps.
+  - `start`/`end` are optional UNIX timestamps (maximum span: 30 days).
   - Defaults to the last 24 hours when omitted.
-  - `points` defaults to `500`, max `10000`, and downsamples evenly.
+  - `points` defaults to `500`, max `10000`, and downsamples evenly without loading all rows into memory.
 - `GET /api/config`: returns runtime config (`co2_high`, `co2_clear`, `cooldown_seconds`, `display_brightness`, `night_mode_enabled`).
 - `PUT /api/config`: replaces runtime config values (`co2_high`, `co2_clear`, `cooldown_seconds`) and optionally updates `display_brightness` and `night_mode_enabled`.
 - `GET /api/push/public-key`: returns configured VAPID public key for browser subscription.
