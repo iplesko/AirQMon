@@ -55,10 +55,12 @@ Endpoints:
 - `POST /api/push/subscribe`: upserts browser push subscription (`endpoint`, `keys.p256dh`, `keys.auth`). Validates endpoints against an allowlist of standard browser Web Push hosts (configurable via `AIRQMON_PUSH_ALLOWED_HOSTS`), enforces payload length bounds, and caps total stored subscriptions (default `20`, configurable via `AIRQMON_MAX_PUSH_SUBSCRIPTIONS`).
 - `POST /api/push/unsubscribe`: removes a stored browser subscription by endpoint.
 
-Static serving:
+Static serving and security headers:
 
 - If `frontend/dist` exists, the backend serves it at `/`.
 - If it does not exist, API routes still work, but no frontend static files are served.
+- Interactive OpenAPI docs (`/docs`, `/redoc`, `/openapi.json`) are disabled by default; set `AIRQMON_ENABLE_DOCS=1` to enable them for local development.
+- Responses include defensive HTTP headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`).
 
 ### Alert Worker (`src/alerter.py`)
 

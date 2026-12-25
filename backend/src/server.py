@@ -29,6 +29,18 @@ from runtime_config import RuntimeConfig, persist_runtime_config, read_runtime_c
 DEFAULT_POINTS = 500
 MAX_POINTS = 10000
 MAX_DATA_RANGE_SECONDS = 30 * 24 * 3600
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "worker-src 'self'; "
+    "manifest-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
 MAX_PUSH_ENDPOINT_LEN = 2048
 MAX_PUSH_KEY_LEN = 512
 DEFAULT_MAX_PUSH_SUBSCRIPTIONS = 20
@@ -161,8 +173,25 @@ def sieve_evenly(rows, target_points: int):
     return [rows[i] for i in indices]
 
 
-def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_DIR) -> FastAPI:
-    app = FastAPI()
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def create_app(
+    *,
+    conn=None,
+    frontend_dist_dir: Optional[Path] = FRONTEND_DIST_DIR,
+    enable_docs: Optional[bool] = None,
+) -> FastAPI:
+    docs_enabled = _env_flag('AIRQMON_ENABLE_DOCS', False) if enable_docs is None else enable_docs
+    app = FastAPI(
+        docs_url='/docs' if docs_enabled else None,
+        redoc_url='/redoc' if docs_enabled else None,
+        openapi_url='/openapi.json' if docs_enabled else None,
+    )
     db_conn = conn if conn is not None else get_conn(DB_PATH)
     db_lock = threading.Lock()
     with db_lock:
@@ -171,9 +200,16 @@ def create_app(*, conn=None, frontend_dist_dir: Optional[Path] = FRONTEND_DIST_D
     app.state.db_lock = db_lock
 
     @app.middleware('http')
-    async def set_static_cache_headers(request: Request, call_next):
+    async def set_response_headers(request: Request, call_next):
         response = await call_next(request)
         path = request.url.path
+
+        response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+        response.headers.setdefault('X-Frame-Options', 'DENY')
+        response.headers.setdefault('Referrer-Policy', 'no-referrer')
+        response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+        if not (docs_enabled and path in {'/docs', '/redoc'}):
+            response.headers.setdefault('Content-Security-Policy', CONTENT_SECURITY_POLICY)
 
         if path == '/service-worker.js':
             # Service worker scripts must be revalidated aggressively to pick up updates.

@@ -323,7 +323,24 @@ def test_static_assets_get_expected_cache_headers(conn, test_tmp_dir: Path) -> N
 
     assert index_response.status_code == 200
     assert index_response.headers["Cache-Control"] == "no-cache, max-age=0, must-revalidate"
+    assert index_response.headers["X-Content-Type-Options"] == "nosniff"
+    assert index_response.headers["X-Frame-Options"] == "DENY"
+    assert index_response.headers["Referrer-Policy"] == "no-referrer"
+    assert "script-src 'self'" in index_response.headers["Content-Security-Policy"]
     assert worker_response.status_code == 200
     assert worker_response.headers["Cache-Control"] == "no-cache, no-store, must-revalidate"
     assert worker_response.headers["Pragma"] == "no-cache"
     assert worker_response.headers["Expires"] == "0"
+
+
+def test_openapi_docs_disabled_by_default_and_opt_in_via_env(conn, monkeypatch) -> None:
+    monkeypatch.delenv("AIRQMON_ENABLE_DOCS", raising=False)
+    with make_client(conn) as client:
+        assert client.get("/docs").status_code == 404
+        assert client.get("/redoc").status_code == 404
+        assert client.get("/openapi.json").status_code == 404
+
+    monkeypatch.setenv("AIRQMON_ENABLE_DOCS", "1")
+    with make_client(conn) as client:
+        assert client.get("/openapi.json").status_code == 200
+        assert client.get("/docs").status_code == 200
